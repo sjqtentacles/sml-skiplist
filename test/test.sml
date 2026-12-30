@@ -5,6 +5,13 @@
 
 structure M = SkipList (struct type t = int val compare = Int.compare end)
 
+(* The same keys, counting comparisons. *)
+val comparisons = ref 0
+structure C = SkipList (struct
+  type t = int
+  fun compare p = (comparisons := !comparisons + 1; Int.compare p)
+end)
+
 structure Tests =
 struct
   open Harness
@@ -137,6 +144,62 @@ struct
           oraclePairs
       val () = check "toList equals oracle after deletes"
                  (oracleAfter = M.toList m2)
+
+      (* Section 6b: cost. A list scan needs 500 comparisons per find and
+         about 250 per insert at this size. *)
+      val () = section "search cost"
+      val () = comparisons := 0
+      val c = List.foldl (fn (k, m) => C.insert m k (valOf k)) C.empty keys
+      val () = check "1000 inserts take under 100 comparisons each"
+                 (!comparisons < 100 * N)
+      val () = comparisons := 0
+      val () = check "all keys found" (List.all (fn k => C.find c k = SOME (valOf k)) keys)
+      val () = check "1000 finds take under 50 comparisons each"
+                 (!comparisons < 50 * N)
+      val () = comparisons := 0
+      val () = check "all keys deleted"
+                 (C.size (List.foldl (fn (k, m) => C.delete m k) c keys) = 0)
+      val () = check "1000 deletes take under 100 comparisons each"
+                 (!comparisons < 100 * N)
+
+      (* Section 6c: a long pseudo-random history against a sorted list, with
+         every observer compared after each step. The generator is
+         x -> 171 x mod 30269 (products fit a 32-bit int). *)
+      val () = section "random history"
+      fun oInsert k v [] = [(k, v)]
+        | oInsert k v ((k', v') :: rest) =
+            if k < k' then (k, v) :: (k', v') :: rest
+            else if k = k' then (k, v) :: rest
+            else (k', v') :: oInsert k v rest
+      fun oDelete k = List.filter (fn (k', _) => k' <> k)
+      fun agrees (m, oracle) =
+        M.toList m = oracle andalso M.size m = List.length oracle
+        andalso M.min m = (case oracle of [] => NONE | p :: _ => SOME p)
+        andalso M.max m = (case oracle of [] => NONE | _ => SOME (List.last oracle))
+      fun history (0, _, m, oracle, ok) = (m, oracle, ok)
+        | history (n, x, m, oracle, ok) =
+            let
+              val x1 = (171 * x) mod 30269
+              val x2 = (171 * x1) mod 30269
+              val k = x1 mod 60
+              (* mostly inserts, then mostly deletes, in turns *)
+              val inserting = (x2 mod 10 < 7) = ((n div 200) mod 2 = 0)
+              val (m', oracle') =
+                if inserting then (M.insert m k n, oInsert k n oracle)
+                else (M.delete m k, oDelete k oracle)
+              val found = M.find m' k = (if inserting then SOME n else NONE)
+              (* the old version is unchanged *)
+              val ok' = ok andalso found andalso agrees (m', oracle')
+                        andalso agrees (m, oracle)
+            in
+              history (n - 1, x2, m', oracle', ok')
+            end
+      val (last, oracle, ok) = history (4000, 1, M.empty, [], true)
+      val () = check "4000 steps agree with the oracle, old versions kept" ok
+      val emptied = List.foldl (fn ((k, _), m) => M.delete m k) last oracle
+      val () = check "deleting everything leaves an empty map" (agrees (emptied, []))
+      val () = check "an emptied map can be filled again"
+                 (agrees (M.insert (M.insert emptied 2 20) 1 10, [(1, 10), (2, 20)]))
 
       (* Section 7: properties (sml-check) *)
       val () = section "properties (sml-check)"
